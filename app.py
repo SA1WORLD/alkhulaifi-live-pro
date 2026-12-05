@@ -3,6 +3,8 @@ from flask import Flask,request,jsonify,send_from_directory
 app=Flask(__name__,static_folder='static',static_url_path='/static')
 @app.get('/')
 def home(): return app.send_static_file('index.html')
+@app.get('/match/<int:mid>')
+def match_page(mid): return app.send_static_file('index.html')
 @app.get('/sw.js')
 def sw(): return send_from_directory('static','sw.js',mimetype='application/javascript')
 @app.get('/api/matches')
