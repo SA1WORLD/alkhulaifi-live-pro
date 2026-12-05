@@ -117,4 +117,21 @@ def headers(r):
     r.headers['X-Content-Type-Options']='nosniff'; r.headers['X-Frame-Options']='DENY'; r.headers['Referrer-Policy']='strict-origin-when-cross-origin'
     if request.path.startswith('/api/'): r.headers['Cache-Control']='no-store'
     return r
+def metadata_db():
+    c=db(); c.execute('CREATE TABLE IF NOT EXISTS match_metadata (match_id INTEGER PRIMARY KEY, venue TEXT, channel TEXT, commentator TEXT)'); return c
+@app.get('/api/match-info/<int:mid>')
+def match_info(mid):
+    with metadata_db() as c:
+        c.row_factory=sqlite3.Row
+        row=c.execute('SELECT * FROM match_metadata WHERE match_id=?',(mid,)).fetchone()
+    return jsonify(dict(row) if row else {})
+@app.post('/api/match-info/<int:mid>')
+@admin
+def save_match_info(mid):
+    d=request.get_json(silent=True)
+    if not isinstance(d,dict): return jsonify(error='بيانات غير صالحة'),400
+    values=[str(d.get(k,'')).strip() for k in ('venue','channel','commentator')]
+    if any(len(v)>200 for v in values): return jsonify(error='النص طويل'),400
+    with metadata_db() as c: c.execute('INSERT OR REPLACE INTO match_metadata VALUES(?,?,?,?)',(mid,*values))
+    return jsonify(ok=True)
 if __name__=='__main__': app.run(host='0.0.0.0',port=int(os.getenv('PORT','8000')))
