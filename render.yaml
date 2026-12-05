@@ -13,3 +13,5 @@ services:
         generateValue: true
       - key: DATABASE_PATH
         value: sources.db
+      - key: SECRET_KEY
+        generateValue: true

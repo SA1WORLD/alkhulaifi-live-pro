@@ -7,16 +7,12 @@ def home(): return app.send_static_file('index.html')
 def sw(): return send_from_directory('static','sw.js',mimetype='application/javascript')
 @app.get('/api/matches')
 def matches():
-    token=os.getenv('FOOTBALL_DATA_TOKEN')
-    if not token: return jsonify(matches=[],notice='لم يتم ربط مزود بيانات المباريات بعد')
     from datetime import date,timedelta
-    d=request.args.get('date',date.today().isoformat())
-    try:
-        date.fromisoformat(d)
-        req=urllib.request.Request('https://api.football-data.org/v4/matches?dateFrom='+d+'&dateTo='+d,headers={'X-Auth-Token':token})
-        with urllib.request.urlopen(req,timeout=12) as r: data=json.load(r)
-        return jsonify(matches=data.get('matches',[]))
-    except Exception: return jsonify(matches=[],notice='تعذر الاتصال بمزود البيانات'),503
+    try: d=date.fromisoformat(request.args.get('date',datetime.now(ZoneInfo('Asia/Riyadh')).date().isoformat()))
+    except ValueError: return jsonify(error='تاريخ غير صالح'),400
+    result=provider('matches?dateFrom='+str(d-timedelta(days=1))+'&dateTo='+str(d+timedelta(days=1)))
+    if isinstance(result,tuple): return result
+    data=result.get_json(); return jsonify(matches=[m for m in data.get('matches',[]) if datetime.fromisoformat(m['utcDate'].replace('Z','+00:00')).astimezone(ZoneInfo('Asia/Riyadh')).date()==d])
 import sqlite3
 from functools import wraps
 from urllib.parse import urlsplit
@@ -56,4 +52,69 @@ def add_source():
 def delete_source(id):
     with db() as c: c.execute('DELETE FROM sources WHERE id=?',(id,))
     return jsonify(ok=True)
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from time import monotonic
+from threading import Lock
+from werkzeug.security import generate_password_hash, check_password_hash
+from flask import session
+import secrets
+app.secret_key=os.getenv('SECRET_KEY') or secrets.token_hex(32)
+app.config.update(SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE='Lax',SESSION_COOKIE_SECURE=bool(os.getenv('RENDER')),MAX_CONTENT_LENGTH=16384)
+cache={}; lock=Lock()
+def provider(path):
+    token=os.getenv('FOOTBALL_DATA_TOKEN')
+    if not token: return jsonify(error='مفتاح البيانات غير مضاف'),503
+    with lock:
+        now=monotonic()
+        if path in cache and now-cache[path][0]<60: return jsonify(cache[path][1])
+        try:
+            req=urllib.request.Request('https://api.football-data.org/v4/'+path,headers={'X-Auth-Token':token})
+            with urllib.request.urlopen(req,timeout=10) as r: data=json.load(r)
+            if len(cache)>200: cache.clear()
+            cache[path]=(now,data); return jsonify(data)
+        except Exception: return jsonify(error='البيانات غير متاحة لدى المزود أو الباقة الحالية'),503
+@app.get('/api/football/<kind>/<code>')
+def football(kind,code):
+    if kind=='match' and code.isdigit(): return provider('matches/'+code)
+    if kind in ('standings','scorers') and code in ('PL','PD','BL1','SA','FL1','CL','PPL','DED','BSA','ELC'): return provider('competitions/'+code+'/'+kind)
+    return jsonify(error='طلب غير صالح'),400
+
+def usersdb():
+    c=db(); c.execute('CREATE TABLE IF NOT EXISTS users (email TEXT PRIMARY KEY, password TEXT NOT NULL, plan TEXT DEFAULT "free")'); return c
+@app.post('/api/account/<action>')
+def account(action):
+    if request.headers.get('Origin') and request.headers['Origin'].split('://')[-1]!=request.host: return jsonify(error='طلب غير مصرح'),403
+    if action=='logout': session.clear(); return jsonify(ok=True)
+    d=request.get_json(silent=True) or {}; email=str(d.get('email','')).strip().lower(); pw=str(d.get('password',''))
+    if '@' not in email or len(email)>254 or not 10<=len(pw)<=128: return jsonify(error='تحقق من البريد وكلمة المرور (10 أحرف على الأقل)'),400
+    with usersdb() as c:
+        if action=='register':
+            try: c.execute('INSERT INTO users(email,password) VALUES(?,?)',(email,generate_password_hash(pw)))
+            except sqlite3.IntegrityError: return jsonify(error='تعذر التسجيل'),409
+        elif action=='login':
+            row=c.execute('SELECT password FROM users WHERE email=?',(email,)).fetchone()
+            if not row or not check_password_hash(row[0],pw): return jsonify(error='بيانات الدخول غير صحيحة'),401
+        else: return jsonify(error='طلب غير صالح'),400
+    session.clear(); session['email']=email; return jsonify(ok=True)
+@app.get('/api/account')
+def me():
+    with usersdb() as c: row=c.execute('SELECT email,plan FROM users WHERE email=?',(session.get('email',''),)).fetchone()
+    return jsonify(email=row[0],plan=row[1]) if row else jsonify(email=None)
+@app.get('/api/admin/users')
+@admin
+def users():
+    with usersdb() as c: return jsonify([dict(email=r[0],plan=r[1]) for r in c.execute('SELECT email,plan FROM users LIMIT 500')])
+@app.post('/api/admin/plan')
+@admin
+def plan():
+    d=request.get_json(silent=True) or {}
+    if d.get('plan') not in ('free','premium'): return jsonify(error='خطة غير صالحة'),400
+    with usersdb() as c: c.execute('UPDATE users SET plan=? WHERE email=?',(d.get('plan'),d.get('email')))
+    return jsonify(ok=True)
+@app.after_request
+def headers(r):
+    r.headers['X-Content-Type-Options']='nosniff'; r.headers['X-Frame-Options']='DENY'; r.headers['Referrer-Policy']='strict-origin-when-cross-origin'
+    if request.path.startswith('/api/'): r.headers['Cache-Control']='no-store'
+    return r
 if __name__=='__main__': app.run(host='0.0.0.0',port=int(os.getenv('PORT','8000')))
