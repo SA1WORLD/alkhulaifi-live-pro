@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: alkhulaifi-live-pro
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    envVars:
+      - key: FOOTBALL_DATA_TOKEN
+        sync: false
+      - key: LICENSED_SOURCES_JSON
+        sync: false
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: DATABASE_PATH
+        value: sources.db
