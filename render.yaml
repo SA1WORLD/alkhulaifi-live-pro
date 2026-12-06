@@ -15,3 +15,5 @@ services:
         value: sources.db
       - key: SECRET_KEY
         generateValue: true
+      - key: BEIN_1_URL
+        sync: false

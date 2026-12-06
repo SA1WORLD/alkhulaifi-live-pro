@@ -14,7 +14,12 @@ def matches():
     except ValueError: return jsonify(error='تاريخ غير صالح'),400
     result=provider('matches?dateFrom='+str(d-timedelta(days=1))+'&dateTo='+str(d+timedelta(days=1)))
     if isinstance(result,tuple): return result
-    data=result.get_json(); return jsonify(matches=[m for m in data.get('matches',[]) if datetime.fromisoformat(m['utcDate'].replace('Z','+00:00')).astimezone(ZoneInfo('Asia/Riyadh')).date()==d])
+    data=result.get_json(); items=[m for m in data.get('matches',[]) if datetime.fromisoformat(m['utcDate'].replace('Z','+00:00')).astimezone(ZoneInfo('Asia/Riyadh')).date()==d]
+    with metadata_db() as c:
+        channels=dict(c.execute('SELECT match_id, channel FROM match_metadata'))
+    for m in items:
+        m['channel']=channels.get(m['id'],''); m['bein1']=is_bein1(m['channel']) and bool(os.getenv('BEIN_1_URL'))
+    return jsonify(matches=items)
 import sqlite3
 from functools import wraps
 from urllib.parse import urlsplit
@@ -126,7 +131,9 @@ def match_info(mid):
     with metadata_db() as c:
         c.row_factory=sqlite3.Row
         row=c.execute('SELECT * FROM match_metadata WHERE match_id=?',(mid,)).fetchone()
-    return jsonify(dict(row) if row else {})
+    data=dict(row) if row else {}
+    data["bein1"]=is_bein1(data.get("channel")) and bool(os.getenv("BEIN_1_URL"))
+    return jsonify(data)
 @app.post('/api/match-info/<int:mid>')
 @admin
 def save_match_info(mid):
@@ -136,4 +143,35 @@ def save_match_info(mid):
     if any(len(v)>200 for v in values): return jsonify(error='النص طويل'),400
     with metadata_db() as c: c.execute('INSERT OR REPLACE INTO match_metadata VALUES(?,?,?,?)',(mid,*values))
     return jsonify(ok=True)
+import re
+from urllib.parse import urljoin
+
+def is_bein1(channel):
+    return bool(re.fullmatch(r'bein(?:sports?)?1(?:hd)?', re.sub(r'[^a-z0-9]', '', (channel or '').lower().replace('١','1'))))
+
+@app.get('/api/bein1/<int:mid>')
+def bein1(mid):
+    with metadata_db() as c:
+        row=c.execute('SELECT channel FROM match_metadata WHERE match_id=?',(mid,)).fetchone()
+    if not row or not is_bein1(row[0]): return jsonify(error='القناة غير مرتبطة بالمباراة'),404
+    url=os.getenv('BEIN_1_URL','').strip()
+    if urlsplit(url).scheme!='https': return jsonify(error='مصدر البث غير مضبوط'),503
+    try:
+        if urlsplit(url).path.lower().endswith('.m3u'):
+            with urllib.request.urlopen(url,timeout=8) as r:
+                body=r.read(2_000_001).decode('utf-8-sig'); base=r.geturl()
+            if len(body)>2_000_000: raise ValueError()
+            selected=False; found=None
+            for line in body.splitlines():
+                line=line.strip()
+                if line.startswith('#EXTINF:'):
+                    selected=is_bein1(line.rsplit(',',1)[-1])
+                elif line and not line.startswith('#'):
+                    if selected: found=urljoin(base,line); break
+                    selected=False
+            if not found or urlsplit(found).scheme!='https': return jsonify(error='لم يتم العثور على قناة beIN SPORTS 1 في القائمة'),404
+            url=found
+        return jsonify(name='beIN SPORTS 1',mode='hls',url=url)
+    except Exception: return jsonify(error='تعذر قراءة مصدر البث'),503
+
 if __name__=='__main__': app.run(host='0.0.0.0',port=int(os.getenv('PORT','8000')))

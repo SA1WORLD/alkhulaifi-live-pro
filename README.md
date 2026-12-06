@@ -5,3 +5,6 @@
 
 
 صفحات المباراة المستقلة /match/ID تدعم الأحداث والإحصائيات والتشكيلات والترتيب والهدافين والمشاهدة. القناة والمعلق والملعب يمكن ضبطها من الإدارة. الشعارات بلا خلفية CSS؛ الصور ذات الخلفية المدمجة تحتاج أصلاً شفافاً.
+
+### beIN SPORTS 1
+Set BEIN_1_URL in Render Environment to the authorized HTTPS M3U playlist or direct HLS URL. In admin match metadata set channel to beIN SPORTS 1 for each confirmed match. The button appears only on matching records. Playlist entries must be named beIN SPORTS 1 (or supported normalized equivalent). Browser playback requires HLS and CORS support. The selected stream URL is visible to viewers; the original playlist is not embedded in frontend code.
